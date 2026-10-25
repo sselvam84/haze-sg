@@ -4,6 +4,8 @@ uvicorn[standard]==0.32.1
 httpx==0.28.0
 requests==2.32.3
 python-dotenv==1.0.1
+pydantic==2.10.3
+pydantic-settings==2.6.1
 
 # Data processing
 pandas==2.2.3
@@ -12,7 +14,7 @@ scipy==1.14.1
 
 # Time series & econometric models
 statsmodels==0.14.4
-pmdarima==2.0.4
+# pmdarima not yet compatible with Python 3.13 — using statsmodels SARIMAX directly
 prophet==1.1.6
 scikit-learn==1.5.2
 

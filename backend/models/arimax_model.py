@@ -1,70 +1,97 @@
-"""ARIMAX model for PSI/PM2.5 forecast — primary production model."""
+"""ARIMAX (SARIMAX) model for PSI/PM2.5 forecasting.
+
+Primary production model. Target: hourly PSI_24h.
+Exogenous features: wind (speed, sin, cos), rainfall, fire count, FRP, fire season.
+"""
+import logging
+from pathlib import Path
+from typing import Optional
+
+import joblib
 import numpy as np
 import pandas as pd
-import joblib
-from pathlib import Path
 from statsmodels.tsa.statespace.sarimax import SARIMAX
-from typing import Optional
+
+log = logging.getLogger(__name__)
 
 MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
+EXOG_COLS = [
+    "wind_speed", "wind_sin", "wind_cos",
+    "rainfall_mm", "humidity_pct",
+    "fire_hotspot_count", "fire_radiative_power",
+    "fire_season",
+]
+TARGET_COL = "psi_24h"
 
-def build_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Encode wind direction as sin/cos, add seasonal dummies."""
+
+def _prepare(df: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
+    """Drop rows missing target; forward-fill small gaps in exog; return (endog, exog)."""
     df = df.copy()
-    wd_rad = np.deg2rad(df["wind_direction"])
-    df["wind_sin"] = np.sin(wd_rad)
-    df["wind_cos"] = np.cos(wd_rad)
-    df["month"] = df.index.month
-    df["hour"] = df.index.hour
-    # Fire season flag: June–October
-    df["fire_season"] = df["month"].isin([6, 7, 8, 9, 10]).astype(int)
-    return df
+    df[EXOG_COLS] = df[EXOG_COLS].ffill().bfill()
+    df = df.dropna(subset=[TARGET_COL])
+    df = df.asfreq("h")
+    df[EXOG_COLS] = df[EXOG_COLS].ffill().bfill().fillna(0.0)
+    return df[TARGET_COL], df[EXOG_COLS]
 
 
-def train(df: pd.DataFrame, target_col: str = "psi_national") -> SARIMAX:
-    """
-    Fit ARIMAX on df. Expected columns:
-    psi_national, wind_speed, wind_direction, rainfall_mm,
-    fire_hotspot_count, fire_radiative_power
-    """
-    df = build_features(df)
-    endog = df[target_col]
-    exog_cols = [
-        "wind_speed", "wind_sin", "wind_cos",
-        "rainfall_mm", "fire_hotspot_count", "fire_radiative_power",
-        "fire_season",
-    ]
-    exog = df[exog_cols]
+def fit(df: pd.DataFrame,
+        order: tuple = (1, 1, 1),
+        seasonal_order: tuple = (0, 0, 0, 0)) -> SARIMAX:
+    """Fit SARIMAX. Small-sample defaults; grow seasonal_order once >14 days of PSI exist."""
+    endog, exog = _prepare(df)
+    if len(endog) < 10:
+        raise ValueError(f"Not enough observations to fit ARIMAX: {len(endog)}")
+
+    # Enable 24h seasonality once we have >=3 cycles
+    if len(endog) >= 72 and seasonal_order == (0, 0, 0, 0):
+        seasonal_order = (1, 0, 1, 24)
 
     model = SARIMAX(
-        endog,
-        exog=exog,
-        order=(2, 1, 2),
-        seasonal_order=(1, 0, 1, 24),
-        enforce_stationarity=False,
-        enforce_invertibility=False,
+        endog, exog=exog,
+        order=order, seasonal_order=seasonal_order,
+        enforce_stationarity=False, enforce_invertibility=False,
     )
-    result = model.fit(disp=False, maxiter=200)
+    result = model.fit(disp=False, maxiter=300)
+    log.info("ARIMAX fit — AIC=%.1f n=%d order=%s seasonal=%s",
+             result.aic, len(endog), order, seasonal_order)
     return result
 
 
-def save(result, name: str = "arimax_latest"):
-    joblib.dump(result, MODEL_DIR / f"{name}.pkl")
+def forecast(result, exog_future: pd.DataFrame, steps: int = 72) -> pd.DataFrame:
+    """Forecast with 95% CI. exog_future must have exactly `steps` rows."""
+    exog_future = exog_future[EXOG_COLS].ffill().bfill().fillna(0.0)
+    pred = result.get_forecast(steps=steps, exog=exog_future.iloc[:steps])
+    out = pred.summary_frame(alpha=0.05).rename(columns={
+        "mean": "psi_forecast",
+        "mean_ci_lower": "ci_lower",
+        "mean_ci_upper": "ci_upper",
+    })[["psi_forecast", "ci_lower", "ci_upper"]]
+    out.index = exog_future.iloc[:steps].index
+    out.index.name = "timestamp"
+    return out
+
+
+def evaluate_in_sample(result) -> dict:
+    """Simple in-sample fit diagnostics."""
+    fitted = result.fittedvalues
+    actual = result.model.endog.flatten() if hasattr(result.model, "endog") else result.data.endog
+    err = actual - fitted
+    return {
+        "mae": float(np.mean(np.abs(err))),
+        "rmse": float(np.sqrt(np.mean(err ** 2))),
+        "aic": float(result.aic),
+        "n_obs": int(len(actual)),
+    }
+
+
+def save(result, name: str = "arimax_latest") -> Path:
+    path = MODEL_DIR / f"{name}.pkl"
+    joblib.dump(result, path)
+    return path
 
 
 def load(name: str = "arimax_latest") -> Optional[object]:
     path = MODEL_DIR / f"{name}.pkl"
-    if path.exists():
-        return joblib.load(path)
-    return None
-
-
-def forecast(result, exog_future: pd.DataFrame, steps: int = 72) -> pd.DataFrame:
-    """Return forecast DataFrame with mean + 95% confidence interval."""
-    pred = result.get_forecast(steps=steps, exog=exog_future)
-    df_pred = pred.summary_frame(alpha=0.05)
-    df_pred.rename(columns={"mean": "psi_forecast", "mean_ci_lower": "ci_lower",
-                             "mean_ci_upper": "ci_upper"}, inplace=True)
-    return df_pred[["psi_forecast", "ci_lower", "ci_upper"]]
+    return joblib.load(path) if path.exists() else None

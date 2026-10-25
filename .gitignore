@@ -49,3 +49,7 @@ frontend/out/
 # Logs
 *.log
 logs/
+
+# SQLite dev DB
+data/*.db
+data/*.db-journal
