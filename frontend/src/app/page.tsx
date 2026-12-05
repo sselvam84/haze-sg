@@ -20,7 +20,7 @@ export default async function Home() {
   return (
     <main className="min-h-screen flex flex-col items-center justify-start py-16 px-6">
       <header className="w-full max-w-xl mb-8">
-        <h1 className="text-sm uppercase tracking-widest text-neutral-400">haze.sg</h1>
+        <h1 className="text-sm uppercase tracking-widest text-neutral-400">Singapore Haze Prediction</h1>
         <p className="text-xs text-neutral-500 mt-1">
           Singapore PSI — updated hourly • econometric 72h forecast
         </p>

@@ -1,17 +1,13 @@
-"""Manual trigger for full data pipeline + model retraining."""
+"""Manual trigger: one full cycle (refresh data → fire model → PSI model → persist)."""
 import asyncio
 import logging
-from datetime import datetime
+
+from backend.scheduler import hourly_cycle
+from backend.utils.database import init_db
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger(__name__)
-
-
-async def main():
-    log.info("Pipeline started at %s", datetime.utcnow().isoformat())
-    # TODO: wire up data_collection → feature_engineering → model training
-    log.info("Pipeline complete")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    init_db()
+    asyncio.run(hourly_cycle())

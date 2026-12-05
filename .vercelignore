@@ -1,0 +1,7 @@
+# Vercel builds only the Next.js app in frontend/ — never upload secrets, data or backend
+/*
+!/frontend
+/frontend/node_modules
+/frontend/.next
+/frontend/.env*
+/frontend/.vercel

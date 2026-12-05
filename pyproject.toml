@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "haze-sg"
+version = "0.2.0"
+description = "Singapore haze (PSI) forecasting — fire activity + transport + ARIMAX"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+include = ["backend*"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

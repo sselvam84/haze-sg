@@ -53,3 +53,6 @@ logs/
 # SQLite dev DB
 data/*.db
 data/*.db-journal
+
+# Vercel CLI link (repo root)
+.vercel/

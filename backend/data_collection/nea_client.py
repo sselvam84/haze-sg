@@ -22,6 +22,12 @@ async def fetch_psi(date_time: Optional[datetime] = None) -> dict:
     return await _get("/psi", params)
 
 
+async def fetch_psi_day(day: str) -> dict:
+    """All hourly PSI readings for one SGT calendar day ('YYYY-MM-DD').
+    History available from 2016-02-07."""
+    return await _get("/psi", {"date": day})
+
+
 async def fetch_pm25(date_time: Optional[datetime] = None) -> dict:
     params = {}
     if date_time:

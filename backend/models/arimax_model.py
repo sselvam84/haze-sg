@@ -1,7 +1,10 @@
-"""ARIMAX (SARIMAX) model for PSI/PM2.5 forecasting.
+"""Stage 2 — ARIMAX (SARIMAX) model for Singapore PSI.
 
-Primary production model. Target: hourly PSI_24h.
-Exogenous features: wind (speed, sin, cos), rainfall, fire count, FRP, fire season.
+Target: hourly national PSI_24h (mean of the 5 NEA regions).
+Exogenous: smoke transported from Sumatra / Kalimantan (fire FRP x wind alignment),
+pooled regional fire load, local wind, rain scavenging, humidity.
+In forecast mode, future fire FRP comes from the stage-1 fire model and future
+weather from the Open-Meteo forecast.
 """
 import logging
 from pathlib import Path
@@ -12,77 +15,76 @@ import numpy as np
 import pandas as pd
 from statsmodels.tsa.statespace.sarimax import SARIMAX
 
+from backend.data_collection.feature_engineering import PSI_EXOG
+
 log = logging.getLogger(__name__)
 
 MODEL_DIR = Path(__file__).parent.parent.parent / "data" / "models"
 MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
-EXOG_COLS = [
-    "wind_speed", "wind_sin", "wind_cos",
-    "rainfall_mm", "humidity_pct",
-    "fire_hotspot_count", "fire_radiative_power",
-    "fire_season",
-]
+EXOG_COLS = PSI_EXOG
 TARGET_COL = "psi_24h"
+ORDER = (2, 1, 1)
 
 
 def _prepare(df: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
-    """Drop rows missing target; forward-fill small gaps in exog; return (endog, exog)."""
-    df = df.copy()
-    df[EXOG_COLS] = df[EXOG_COLS].ffill().bfill()
-    df = df.dropna(subset=[TARGET_COL])
-    df = df.asfreq("h")
-    df[EXOG_COLS] = df[EXOG_COLS].ffill().bfill().fillna(0.0)
-    return df[TARGET_COL], df[EXOG_COLS]
+    """Trim to the observed-PSI span on an hourly grid; gaps in PSI stay NaN (handled
+    by the Kalman filter), small gaps in exog are filled."""
+    first, last = df[TARGET_COL].first_valid_index(), df[TARGET_COL].last_valid_index()
+    df = df.loc[first:last].asfreq("h")
+    exog = df[EXOG_COLS].ffill().bfill().fillna(0.0)
+    return df[TARGET_COL], exog
 
 
-def fit(df: pd.DataFrame,
-        order: tuple = (1, 1, 1),
-        seasonal_order: tuple = (0, 0, 0, 0)) -> SARIMAX:
-    """Fit SARIMAX. Small-sample defaults; grow seasonal_order once >14 days of PSI exist."""
+def fit(df: pd.DataFrame, order: tuple = ORDER, window_days: Optional[int] = None,
+        start_params: Optional[np.ndarray] = None):
+    """Fit SARIMAX on the last `window_days` of PSI (all history when None)."""
     endog, exog = _prepare(df)
-    if len(endog) < 10:
-        raise ValueError(f"Not enough observations to fit ARIMAX: {len(endog)}")
-
-    # Enable 24h seasonality once we have >=3 cycles
-    if len(endog) >= 72 and seasonal_order == (0, 0, 0, 0):
-        seasonal_order = (1, 0, 1, 24)
-
-    model = SARIMAX(
-        endog, exog=exog,
-        order=order, seasonal_order=seasonal_order,
-        enforce_stationarity=False, enforce_invertibility=False,
-    )
-    result = model.fit(disp=False, maxiter=300)
-    log.info("ARIMAX fit — AIC=%.1f n=%d order=%s seasonal=%s",
-             result.aic, len(endog), order, seasonal_order)
+    if window_days:
+        cutoff = endog.index.max() - pd.Timedelta(days=window_days)
+        endog, exog = endog[cutoff:], exog[cutoff:]
+    if endog.notna().sum() < 48:
+        raise ValueError(f"Not enough observations to fit ARIMAX: {endog.notna().sum()}")
+    model = SARIMAX(endog, exog=exog, order=order,
+                    enforce_stationarity=False, enforce_invertibility=False)
+    result = model.fit(disp=False, maxiter=300, start_params=start_params)
+    log.info("ARIMAX fit — AIC=%.1f n=%d order=%s", result.aic, int(endog.notna().sum()), order)
     return result
 
 
+def extend(result, df: pd.DataFrame):
+    """Re-filter fixed parameters over (possibly newer) data without refitting."""
+    endog, exog = _prepare(df)
+    return result.apply(endog, exog=exog)
+
+
+def future_exog(df: pd.DataFrame, steps: int = 72) -> pd.DataFrame:
+    last = df[TARGET_COL].last_valid_index()
+    return df.loc[df.index > last, EXOG_COLS].ffill().fillna(0.0).iloc[:steps]
+
+
 def forecast(result, exog_future: pd.DataFrame, steps: int = 72) -> pd.DataFrame:
-    """Forecast with 95% CI. exog_future must have exactly `steps` rows."""
-    exog_future = exog_future[EXOG_COLS].ffill().bfill().fillna(0.0)
-    pred = result.get_forecast(steps=steps, exog=exog_future.iloc[:steps])
+    """Forecast with 95% CI. exog_future must have at least `steps` rows."""
+    exog_future = exog_future[EXOG_COLS].ffill().bfill().fillna(0.0).iloc[:steps]
+    pred = result.get_forecast(steps=len(exog_future), exog=exog_future)
     out = pred.summary_frame(alpha=0.05).rename(columns={
         "mean": "psi_forecast",
         "mean_ci_lower": "ci_lower",
         "mean_ci_upper": "ci_upper",
     })[["psi_forecast", "ci_lower", "ci_upper"]]
-    out.index = exog_future.iloc[:steps].index
+    out = out.clip(lower=0)
+    out.index = exog_future.index
     out.index.name = "timestamp"
     return out
 
 
 def evaluate_in_sample(result) -> dict:
-    """Simple in-sample fit diagnostics."""
-    fitted = result.fittedvalues
-    actual = result.model.endog.flatten() if hasattr(result.model, "endog") else result.data.endog
-    err = actual - fitted
+    resid = pd.Series(result.resid).iloc[24:].dropna()
     return {
-        "mae": float(np.mean(np.abs(err))),
-        "rmse": float(np.sqrt(np.mean(err ** 2))),
+        "mae": float(resid.abs().mean()),
+        "rmse": float(np.sqrt((resid ** 2).mean())),
         "aic": float(result.aic),
-        "n_obs": int(len(actual)),
+        "n_obs": int(result.nobs),
     }
 
 

@@ -1,4 +1,6 @@
 """FastAPI app — serves current PSI + forecast to the frontend."""
+import asyncio
+import os
 from datetime import datetime, timedelta
 from typing import Optional
 
@@ -20,8 +22,13 @@ app.add_middleware(
 
 
 @app.on_event("startup")
-def _startup():
+async def _startup():
     init_db()
+    # Single-service deploys (Railway) run the hourly retrain inside the API process.
+    if os.getenv("RUN_SCHEDULER") == "1":
+        from backend.scheduler import hourly_cycle, start_scheduler
+        app.state.scheduler = start_scheduler()
+        asyncio.create_task(hourly_cycle())   # warm start: forecast immediately
 
 
 @app.get("/health")
@@ -47,6 +54,7 @@ def current_psi():
             SELECT region, psi_24h, pm25_1h, timestamp
             FROM psi_readings
             WHERE timestamp = (SELECT MAX(timestamp) FROM psi_readings)
+              AND region != 'national'
         """)).mappings().all()
     if not rows:
         return {"timestamp": None, "regions": {}, "national": None}
@@ -103,7 +111,7 @@ def history(hours: int = Query(72, ge=1, le=720), region: str = Query("national"
             rows = conn.execute(text("""
                 SELECT timestamp, AVG(psi_24h) AS psi
                 FROM psi_readings
-                WHERE timestamp >= :cutoff
+                WHERE timestamp >= :cutoff AND region != 'national'
                 GROUP BY timestamp
                 ORDER BY timestamp
             """), {"cutoff": cutoff}).mappings().all()
@@ -118,3 +126,44 @@ def history(hours: int = Query(72, ge=1, le=720), region: str = Query("national"
         "region": region,
         "series": [{"timestamp": r["timestamp"], "psi": r["psi"]} for r in rows],
     }
+
+
+@app.get("/api/v1/fires/daily")
+def fires_daily(days: int = Query(30, ge=1, le=3650)):
+    """Observed daily fire activity (VIIRS) per source region."""
+    cutoff = datetime.utcnow() - timedelta(days=days)
+    with engine.begin() as conn:
+        rows = conn.execute(text("""
+            SELECT date, region, hotspot_count, total_frp
+            FROM fire_region_daily
+            WHERE date >= :cutoff
+            ORDER BY date, region
+        """), {"cutoff": cutoff}).mappings().all()
+    return {"series": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/fires/forecast")
+def fires_forecast():
+    """Latest 7-day fire-activity (FRP) forecast per key source region."""
+    with engine.begin() as conn:
+        last_issued = conn.execute(text("SELECT MAX(issued_at) FROM fire_forecasts")).scalar()
+        if last_issued is None:
+            return {"issued_at": None, "forecasts": []}
+        rows = conn.execute(text("""
+            SELECT date, region, frp_forecast, ci_lower, ci_upper
+            FROM fire_forecasts WHERE issued_at = :issued
+            ORDER BY region, date
+        """), {"issued": last_issued}).mappings().all()
+    return {"issued_at": last_issued, "forecasts": [dict(r) for r in rows]}
+
+
+@app.get("/api/v1/fires/hotspots")
+def fire_hotspots(hours: int = Query(48, ge=1, le=720)):
+    """Recent individual detections for the map overlay."""
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    with engine.begin() as conn:
+        rows = conn.execute(text("""
+            SELECT acq_datetime, latitude, longitude, frp, region
+            FROM fire_hotspots WHERE acq_datetime >= :cutoff
+        """), {"cutoff": cutoff}).mappings().all()
+    return {"hotspots": [dict(r) for r in rows]}
