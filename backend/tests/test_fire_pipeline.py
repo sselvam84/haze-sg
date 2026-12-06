@@ -77,3 +77,19 @@ def test_fourier_doy_shape():
     f = fourier_doy(pd.date_range("2020-01-01", periods=10), k=3)
     assert f.shape == (10, 6)
     assert np.allclose(f["doy_sin1"] ** 2 + f["doy_cos1"] ** 2, 1)
+
+
+def test_source_for_falls_back_to_noaa20_after_snpp_ends():
+    from datetime import date
+
+    avail = {
+        "VIIRS_SNPP_SP": (date(2012, 1, 20), date(2026, 8, 31)),
+        "VIIRS_SNPP_NRT": (date(2026, 9, 1), date(2026, 11, 2)),
+        "VIIRS_NOAA20_SP": (date(2018, 4, 1), date(2026, 8, 31)),
+        "VIIRS_NOAA20_NRT": (date(2026, 9, 1), date(2026, 12, 5)),
+    }
+    assert firms_client.source_for(date(2019, 9, 13), avail) == "VIIRS_SNPP_SP"
+    assert firms_client.source_for(date(2026, 10, 1), avail) == "VIIRS_SNPP_NRT"
+    assert firms_client.source_for(date(2026, 11, 3), avail) == "VIIRS_NOAA20_NRT"
+    # Newer than every window (NRT lag): use the product still being updated.
+    assert firms_client.source_for(date(2026, 12, 6), avail) == "VIIRS_NOAA20_NRT"

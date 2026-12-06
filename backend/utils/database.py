@@ -69,7 +69,7 @@ class FireHotspot(Base):
     brightness = Column(Float)
     frp = Column(Float)              # fire radiative power (MW)
     confidence = Column(String(16))
-    source = Column(String(32))      # VIIRS_SNPP_NRT, VIIRS_SNPP_SP
+    source = Column(String(32))      # VIIRS_{SNPP,NOAA20}_{SP,NRT}
     region = Column(String(32), index=True)
     __table_args__ = (
         UniqueConstraint("acq_datetime", "latitude", "longitude", "source", name="uq_hotspot"),

@@ -3,9 +3,10 @@
 Requires NASA_FIRMS_API_KEY env var (free registration at
 https://firms.modaps.eosdis.nasa.gov/api/area/).
 
-Uses VIIRS S-NPP only so the whole 2012→now series comes from one sensor:
-standard-processing archive (VIIRS_SNPP_SP) where available, near-real-time
-(VIIRS_SNPP_NRT) for the most recent months.
+Uses VIIRS S-NPP so the 2012→2026 series comes from one sensor: standard-processing
+archive (VIIRS_SNPP_SP) where available, near-real-time (VIIRS_SNPP_NRT) after that.
+S-NPP NRT stopped on 2026-11-02, so days it doesn't cover fall back to the identical
+VIIRS instrument on NOAA-20 (same orbit plane, ~50 min apart) — see SOURCE_PREFERENCE.
 """
 import os
 from datetime import date
@@ -41,10 +42,19 @@ async def fetch_availability(client: httpx.AsyncClient) -> dict[str, tuple[date,
             for row in df.itertuples()}
 
 
+# First product whose availability window covers the day wins. Archive before NRT;
+# S-NPP before NOAA-20 to keep the historical series single-sensor where possible.
+SOURCE_PREFERENCE = ("VIIRS_SNPP_SP", "VIIRS_SNPP_NRT", "VIIRS_NOAA20_SP", "VIIRS_NOAA20_NRT")
+
+
 def source_for(day: date, availability: dict[str, tuple[date, date]]) -> str:
-    """Prefer the reprocessed archive; fall back to NRT for recent days."""
-    lo, hi = availability.get("VIIRS_SNPP_SP", (date.max, date.min))
-    return "VIIRS_SNPP_SP" if lo <= day <= hi else "VIIRS_SNPP_NRT"
+    """Best VIIRS product covering `day`. Days newer than every window (NRT lag) use the
+    last preference, since that's the product still being updated."""
+    for src in SOURCE_PREFERENCE:
+        lo, hi = availability.get(src, (date.max, date.min))
+        if lo <= day <= hi:
+            return src
+    return SOURCE_PREFERENCE[-1]
 
 
 async def fetch_hotspots_csv(
