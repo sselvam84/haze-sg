@@ -106,27 +106,37 @@ def current_psi():
     }
 
 
+PRIMARY_MODEL = "gbm_direct"   # see backend/models/gbm_model.py; arimax_fire runs alongside
+
+
 @app.get("/api/v1/forecast")
 def latest_forecast(hours: int = Query(72, ge=1, le=168),
-                    region: str = Query("national")):
-    """Return the most recent forecast series for the given horizon."""
+                    region: str = Query("national"),
+                    model: str = Query(PRIMARY_MODEL)):
+    """Most recent forecast series from `model` (falls back to the latest of any model,
+    so the site keeps working if the primary model ever fails to issue)."""
     with engine.begin() as conn:
-        last_issued = conn.execute(text(
-            "SELECT MAX(issued_at) FROM forecasts WHERE region = :r"
-        ), {"r": region}).scalar()
-        if last_issued is None:
+        latest = conn.execute(text("""
+            SELECT issued_at, model_name FROM forecasts WHERE region = :r
+            ORDER BY CASE WHEN model_name = :m THEN 0 ELSE 1 END, issued_at DESC
+            LIMIT 1
+        """), {"r": region, "m": model}).first()
+        if latest is None:
             return {"issued_at": None, "forecasts": []}
+        last_issued, model_used = latest
         rows = conn.execute(text("""
             SELECT target_timestamp, psi_forecast, ci_lower, ci_upper
             FROM forecasts
-            WHERE issued_at = :issued AND region = :r
+            WHERE issued_at = :issued AND region = :r AND model_name = :m
             ORDER BY target_timestamp
             LIMIT :limit
-        """), {"issued": last_issued, "r": region, "limit": hours}).mappings().all()
+        """), {"issued": last_issued, "r": region, "m": model_used,
+               "limit": hours}).mappings().all()
 
     return {
         "issued_at": last_issued,
         "region": region,
+        "model": model_used,
         "forecasts": [
             {
                 "timestamp": r["target_timestamp"],
