@@ -57,9 +57,39 @@ export default async function Home() {
           </a>
           .
         </p>
+        <details className="group">
+          <summary className="cursor-pointer select-none text-neutral-500 hover:text-neutral-400">
+            How the forecast works
+          </summary>
+          <ol className="list-decimal pl-4 mt-2 space-y-1.5 leading-relaxed">
+            <li>
+              <span className="text-neutral-500">Fires.</span> NASA satellite fire detections over
+              Sumatra and Kalimantan feed a model that projects fire activity a week ahead from the
+              burning season, recent rainfall and El Niño conditions.
+            </li>
+            <li>
+              <span className="text-neutral-500">Smoke transport.</span> Fire intensity in each
+              region is weighted by how directly the wind is blowing from it towards Singapore.
+            </li>
+            <li>
+              <span className="text-neutral-500">PSI.</span> A machine-learning model (gradient-boosted
+              trees), trained on hourly PSI since 2016, predicts how much the 24-hr PSI will change
+              over the next 1–72 hours, using incoming smoke, forecast wind, rain and humidity, and
+              the recent PSI trend. It is retrained every hour.
+            </li>
+            <li>
+              <span className="text-neutral-500">Range.</span> The shaded band is a 95% range: the
+              actual value should fall inside it about 19 times out of 20.
+            </li>
+          </ol>
+          <p className="mt-2 leading-relaxed">
+            In tests on past years, forecast errors were about 12–18% smaller than simply assuming
+            today’s PSI persists, at 1–3 days ahead. The model tends to underestimate sudden haze
+            spikes, so treat the top of the band as the haze-risk signal.
+          </p>
+        </details>
         <p>
           Data: NEA / data.gov.sg (PSI), Open-Meteo (weather), NASA FIRMS (fire hotspots), NOAA (ENSO).
-          Model: fire-activity forecast → gradient-boosted direct 1–72h model of PSI change (smoke transport, wind, rain, recent trend), refit hourly. Backtested ~12–18% more accurate than “no change” at 1–3 days.
           {forecast?.issued_at && <> Forecast issued {fmtDateTimeSGT(forecast.issued_at)} SGT.</>}
         </p>
       </footer>
