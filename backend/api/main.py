@@ -1,17 +1,21 @@
-"""FastAPI app — serves current PSI + forecast to the frontend."""
-import asyncio
-import os
+"""FastAPI app — read-only API serving current PSI + forecasts to the frontend.
+
+Deployed as a Vercel Python function (see api/index.py). The hourly fetch → retrain →
+forecast cycle runs separately (GitHub Actions → scripts/run_pipeline.py) and writes to
+the same database, so this process never trains models.
+"""
 from datetime import datetime, timedelta
 from typing import Optional
 
-import pandas as pd
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
-from backend.utils.database import engine, init_db
+from backend.utils.database import engine
 
-app = FastAPI(title="Haze SG API", version="0.1.0")
+app = FastAPI(title="Haze SG API", version="0.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -20,20 +24,53 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Data changes at most hourly; let Vercel's edge cache absorb traffic.
+CACHE_HEADER = "public, s-maxage=300, stale-while-revalidate=600"
 
-@app.on_event("startup")
-async def _startup():
-    init_db()
-    # Single-service deploys (Railway) run the hourly retrain inside the API process.
-    if os.getenv("RUN_SCHEDULER") == "1":
-        from backend.scheduler import hourly_cycle, start_scheduler
-        app.state.scheduler = start_scheduler()
-        asyncio.create_task(hourly_cycle())   # warm start: forecast immediately
+
+@app.middleware("http")
+async def _cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/") and response.status_code == 200:
+        response.headers["Cache-Control"] = CACHE_HEADER
+    return response
+
+
+@app.exception_handler(DBAPIError)
+async def _db_unavailable(request: Request, exc: DBAPIError):
+    return JSONResponse(status_code=503, content={"detail": "database unavailable"},
+                        headers={"Cache-Control": "no-store"})
 
 
 @app.get("/health")
 def health():
     return {"status": "ok", "time": datetime.utcnow().isoformat()}
+
+
+@app.get("/api/v1/status")
+def status():
+    """Freshness of the stored data — lets the UI (and monitoring) flag a stalled pipeline."""
+    with engine.begin() as conn:
+        last_psi = conn.execute(text("SELECT MAX(timestamp) FROM psi_readings")).scalar()
+        last_fc = conn.execute(text("SELECT MAX(issued_at) FROM forecasts")).scalar()
+    now = datetime.utcnow()
+
+    def age(t) -> Optional[float]:
+        if t is None:
+            return None
+        if isinstance(t, str):  # SQLite returns aggregates as text
+            t = datetime.fromisoformat(t)
+        return round((now - t).total_seconds() / 3600, 1)
+
+    psi_age, fc_age = age(last_psi), age(last_fc)
+    return {
+        "now": now,
+        "last_psi_reading": last_psi,
+        "last_forecast_issued": last_fc,
+        "psi_age_hours": psi_age,
+        "forecast_age_hours": fc_age,
+        "stale": psi_age is None or fc_age is None or psi_age > 3 or fc_age > 3,
+    }
 
 
 def _band(psi: Optional[float]) -> str:

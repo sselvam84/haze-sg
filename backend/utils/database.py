@@ -10,13 +10,17 @@ from sqlalchemy import (
 )
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy.pool import NullPool
 import os
 import time
 
 import backend  # noqa: F401  (loads .env before DATABASE_URL is read)
 
 DATA_DIR = Path(__file__).parent.parent.parent / "data"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:  # read-only filesystem (Vercel serverless) — Postgres only there
+    pass
 DEFAULT_DB_PATH = DATA_DIR / "haze_sg.db"
 
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{DEFAULT_DB_PATH}")
@@ -155,8 +159,14 @@ else:
     # libpq notice a dead connection instead of blocking forever on recv().
     _connect_args = {"connect_timeout": 15, "keepalives": 1, "keepalives_idle": 30,
                      "keepalives_interval": 10, "keepalives_count": 3, "tcp_user_timeout": 60000}
-engine = create_engine(DATABASE_URL, echo=False, future=True, pool_pre_ping=True,
-                       pool_recycle=300, connect_args=_connect_args)
+if os.getenv("VERCEL"):
+    # Serverless: each invocation may be a fresh, short-lived process — don't hold a pool.
+    _connect_args["connect_timeout"] = 8
+    engine = create_engine(DATABASE_URL, echo=False, future=True, poolclass=NullPool,
+                           connect_args=_connect_args)
+else:
+    engine = create_engine(DATABASE_URL, echo=False, future=True, pool_pre_ping=True,
+                           pool_recycle=300, connect_args=_connect_args)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
 
 

@@ -1,0 +1,48 @@
+name: Hourly forecast
+
+on:
+  schedule:
+    - cron: "5 * * * *"   # :05 UTC every hour (GitHub may start it a few minutes late)
+  workflow_dispatch: {}
+
+concurrency:
+  group: hourly-forecast
+  cancel-in-progress: false
+
+jobs:
+  cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      NASA_FIRMS_API_KEY: ${{ secrets.NASA_FIRMS_API_KEY }}
+      NEA_API_KEY: ${{ secrets.NEA_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: requirements-pipeline.txt
+
+      - name: Install pipeline dependencies
+        run: pip install -r requirements-pipeline.txt
+
+      # Warm-start: previous fitted params speed up the hourly SARIMAX refit.
+      - name: Restore model artifacts
+        uses: actions/cache/restore@v4
+        with:
+          path: data/models
+          key: models-${{ github.run_id }}
+          restore-keys: models-
+
+      - name: Run fetch → fire model → PSI model → persist
+        run: python scripts/run_pipeline.py
+
+      - name: Save model artifacts
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: data/models
+          key: models-${{ github.run_id }}

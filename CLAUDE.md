@@ -90,7 +90,7 @@ Haze_prediction/
 ```bash
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # pipeline + API + tests (requirements.txt = slim API only)
 ```
 
 ### Environment Variables
@@ -123,11 +123,17 @@ pytest backend/tests/
 ```
 
 ## Deployment
-- Frontend: Vercel (auto-deploy from main branch)
-- Backend API: Vercel Serverless Functions OR Railway (for persistent scheduler)
-- Database: Supabase (PostgreSQL) — free tier sufficient for MVP
-- Model artifacts: stored in Supabase Storage or S3-compatible bucket
-- Scheduler (hourly retraining): Railway cron job or GitHub Actions scheduled workflow
+- Frontend: Vercel project `sghazeprediction` (root dir = `frontend/`), auto-deploy from main.
+  Needs env `API_URL` = the API project's URL.
+- Backend API: separate Vercel project (root dir = repo root) — `api/index.py` wraps
+  `backend.api.main:app`; `vercel.json` routes everything to it; slim `requirements.txt`;
+  `.vercelignore` uploads only `api/` + `backend/`. Needs env `DATABASE_URL`. Read-only.
+- Scheduler (hourly fetch → retrain → forecast): `.github/workflows/hourly-forecast.yml`
+  runs `scripts/run_pipeline.py`. Repo secrets: `DATABASE_URL`, `NASA_FIRMS_API_KEY`, `NEA_API_KEY`.
+  Model artifacts persist between runs via actions/cache (warm start only — not required).
+- Database: Supabase (PostgreSQL), free tier. Pauses after ~7 days without activity; the
+  hourly job keeps it active. GitHub disables scheduled workflows after 60 days with no
+  repo commits — re-enable from the Actions tab if that happens.
 
 ## Git Remote
 - GitHub account: sselvam84

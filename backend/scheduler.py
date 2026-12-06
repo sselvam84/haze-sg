@@ -4,6 +4,7 @@ import logging
 from datetime import datetime
 
 import pandas as pd
+from sqlalchemy import text
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -57,8 +58,19 @@ def run_psi_stage(issued: datetime, frp_forecast: pd.DataFrame, steps: int = 72)
     return len(rows)
 
 
-async def hourly_cycle():
-    """One full cycle: fetch → fire model → PSI model → persist."""
+FORECAST_RETENTION_DAYS = 30   # keep a month of issued forecasts for accuracy tracking
+
+
+def prune_old_forecasts() -> None:
+    """Each cycle writes ~72 PSI + ~50 fire rows; cap growth for the Supabase free tier."""
+    cutoff = datetime.utcnow() - pd.Timedelta(days=FORECAST_RETENTION_DAYS)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM forecasts WHERE issued_at < :c"), {"c": cutoff})
+        conn.execute(text("DELETE FROM fire_forecasts WHERE issued_at < :c"), {"c": cutoff})
+
+
+async def hourly_cycle() -> bool:
+    """One full cycle: fetch → fire model → PSI model → persist. Returns success."""
     start = datetime.utcnow()
     log.info("=== Hourly cycle starting %s ===", start.isoformat())
     try:
@@ -75,9 +87,14 @@ async def hourly_cycle():
         n = await asyncio.to_thread(run_psi_stage, issued, frp_fc)
     except Exception as e:
         log.exception("Model cycle failed: %s", e)
-        return
+        return False
+    try:
+        prune_old_forecasts()
+    except Exception as e:
+        log.warning("Forecast pruning failed: %s", e)
     log.info("Cycle done in %.1fs, persisted %d PSI forecast rows",
              (datetime.utcnow() - start).total_seconds(), n)
+    return n > 0
 
 
 def start_scheduler():
