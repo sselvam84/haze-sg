@@ -36,8 +36,35 @@ def _prepare(df: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
     return df[TARGET_COL], exog
 
 
+def warm_start_params(prev) -> Optional[pd.Series]:
+    """Fitted params of a previously saved result, or None if it can't be read
+    (e.g. an artifact pickled under an older feature set)."""
+    if prev is None:
+        return None
+    try:
+        return pd.Series(np.asarray(prev._results.params, dtype=float),
+                         index=list(prev.model.param_names))
+    except Exception as e:  # length mismatch, unpickling drift, ...
+        log.warning("Ignoring unreadable ARIMAX warm-start artifact: %s", e)
+        return None
+
+
+def _align_start_params(start_params, param_names: list[str]) -> Optional[np.ndarray]:
+    """statsmodels does not validate start_params length — a stale vector from a different
+    feature set silently corrupts the fit. Use it only if it covers exactly these names."""
+    if start_params is None:
+        return None
+    if isinstance(start_params, pd.Series):
+        if list(start_params.index) == list(param_names):
+            return start_params.to_numpy()
+    elif len(start_params) == len(param_names):
+        return np.asarray(start_params, dtype=float)
+    log.warning("ARIMAX warm start doesn't match current parameters — fitting cold")
+    return None
+
+
 def fit(df: pd.DataFrame, order: tuple = ORDER, window_days: Optional[int] = None,
-        start_params: Optional[np.ndarray] = None):
+        start_params: Optional[pd.Series | np.ndarray] = None):
     """Fit SARIMAX on the last `window_days` of PSI (all history when None)."""
     endog, exog = _prepare(df)
     if window_days:
@@ -47,6 +74,7 @@ def fit(df: pd.DataFrame, order: tuple = ORDER, window_days: Optional[int] = Non
         raise ValueError(f"Not enough observations to fit ARIMAX: {endog.notna().sum()}")
     model = SARIMAX(endog, exog=exog, order=order,
                     enforce_stationarity=False, enforce_invertibility=False)
+    start_params = _align_start_params(start_params, model.param_names)
     result = model.fit(disp=False, maxiter=300, start_params=start_params)
     log.info("ARIMAX fit — AIC=%.1f n=%d order=%s", result.aic, int(endog.notna().sum()), order)
     return result

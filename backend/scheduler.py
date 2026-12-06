@@ -37,7 +37,7 @@ def run_psi_stage(issued: datetime, frp_forecast: pd.DataFrame, steps: int = 72)
     df = build_feature_matrix(region="national", frp_override=frp_forecast)
     prev = arimax_model.load()
     result = arimax_model.fit(df, window_days=PSI_WINDOW_DAYS,
-                              start_params=getattr(prev, "params", None))
+                              start_params=arimax_model.warm_start_params(prev))
     arimax_model.save(result, name="arimax_latest")
     fut = arimax_model.future_exog(df, steps)
     if fut.empty:
