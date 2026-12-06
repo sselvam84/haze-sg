@@ -1,9 +1,15 @@
 # Repo root is linked to the API Vercel project. Upload only what the API needs.
+# Git deploys of the frontend project (root dir frontend/) also read this file,
+# so frontend/ must stay whitelisted or its build finds no package.json.
 /*
 !/api
 !/backend
 !/requirements.txt
 !/vercel.json
 !/.python-version
+!/frontend
+/frontend/node_modules
+/frontend/.next
+/frontend/.vercel
 /backend/tests
 **/__pycache__
