@@ -17,6 +17,8 @@ jobs:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       NASA_FIRMS_API_KEY: ${{ secrets.NASA_FIRMS_API_KEY }}
       NEA_API_KEY: ${{ secrets.NEA_API_KEY }}
+      # scripts/*.py import `backend` — no editable install in CI, so put repo root on the path.
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
 
