@@ -98,8 +98,12 @@ async def backfill_psi(start: date = PSI_HISTORY_START, end: Optional[date] = No
     return total
 
 
+CATCHUP_DAYS = 45   # hourly refresh re-checks this far back, so outages self-heal
+
+
 async def backfill_psi_recent() -> int:
-    return await backfill_psi(start=_sgt_today() - timedelta(days=1), refresh_days=2)
+    # Complete days already stored are skipped, so the long lookback is cheap.
+    return await backfill_psi(start=_sgt_today() - timedelta(days=CATCHUP_DAYS), refresh_days=2)
 
 
 # ── Singapore hourly weather ────────────────────────────────────────────────
@@ -290,7 +294,8 @@ async def refresh_recent() -> dict:
         "psi": await backfill_psi_recent(),
         "weather": await backfill_weather(),
         "region_weather": await backfill_region_weather(),
-        "fires": await backfill_fires(start=datetime.utcnow().date() - timedelta(days=3)),
+        # Logged (day, source) pairs are skipped, so only gaps + the last 2 days are fetched.
+        "fires": await backfill_fires(start=datetime.utcnow().date() - timedelta(days=CATCHUP_DAYS)),
     }
     return out
 

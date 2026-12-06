@@ -56,3 +56,4 @@ data/*.db-journal
 
 # Vercel CLI link (repo root)
 .vercel/
+.env.local
