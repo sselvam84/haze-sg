@@ -10,7 +10,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from backend.data_collection.backfill import backfill_enso, refresh_recent
 from backend.data_collection.feature_engineering import build_feature_matrix, clear_cache
-from backend.models import arimax_model, fire_model
+from backend.models import arimax_model, fire_model, gbm_model
 from backend.utils.database import FireForecast, Forecast, engine, init_db
 
 log = logging.getLogger(__name__)
@@ -33,29 +33,55 @@ def run_fire_stage(issued: datetime) -> pd.DataFrame:
     return fc.pivot(index="date", columns="region", values="frp_forecast")
 
 
-def run_psi_stage(issued: datetime, frp_forecast: pd.DataFrame, steps: int = 72) -> int:
-    df = build_feature_matrix(region="national", frp_override=frp_forecast)
+def _persist(issued: datetime, model_name: str, fcst: pd.DataFrame) -> int:
+    rows = [{
+        "issued_at": issued,
+        "target_timestamp": ts.to_pydatetime(),
+        "model_name": model_name,
+        "region": "national",
+        "psi_forecast": float(r.psi_forecast),
+        "ci_lower": float(r.ci_lower),
+        "ci_upper": float(r.ci_upper),
+    } for ts, r in fcst.iterrows()]
+    if rows:
+        with engine.begin() as conn:
+            conn.execute(Forecast.__table__.insert(), rows)
+    return len(rows)
+
+
+def run_gbm(issued: datetime, df: pd.DataFrame, steps: int = 72) -> int:
+    """Primary model (served by the API): direct multi-horizon GBM on Δlog PSI."""
+    bundle = gbm_model.fit(df)
+    gbm_model.save(bundle)
+    return _persist(issued, gbm_model.MODEL_NAME, gbm_model.forecast(bundle, df, steps))
+
+
+def run_arimax(issued: datetime, df: pd.DataFrame, steps: int = 72) -> int:
+    """Comparison model: hourly SARIMAX with exogenous smoke/weather terms."""
     prev = arimax_model.load()
     result = arimax_model.fit(df, window_days=PSI_WINDOW_DAYS,
                               start_params=arimax_model.warm_start_params(prev))
     arimax_model.save(result, name="arimax_latest")
     fut = arimax_model.future_exog(df, steps)
     if fut.empty:
-        log.warning("No forecast horizon available; skipping forecast persist")
+        log.warning("No ARIMAX forecast horizon available")
         return 0
-    fcst = arimax_model.forecast(result, fut, steps=steps)
-    rows = [{
-        "issued_at": issued,
-        "target_timestamp": ts.to_pydatetime(),
-        "model_name": "arimax_fire",
-        "region": "national",
-        "psi_forecast": float(r.psi_forecast),
-        "ci_lower": float(r.ci_lower),
-        "ci_upper": float(r.ci_upper),
-    } for ts, r in fcst.iterrows()]
-    with engine.begin() as conn:
-        conn.execute(Forecast.__table__.insert(), rows)
-    return len(rows)
+    return _persist(issued, "arimax_fire", arimax_model.forecast(result, fut, steps=steps))
+
+
+def run_psi_stage(issued: datetime, frp_forecast: pd.DataFrame, steps: int = 72) -> int:
+    """Fit + persist both PSI models; returns the primary (GBM) row count. Each model fails
+    independently so a SARIMAX problem never blocks the served forecast."""
+    df = build_feature_matrix(region="national", frp_override=frp_forecast)
+    n = {}
+    for name, fn in (("gbm", run_gbm), ("arimax", run_arimax)):
+        try:
+            n[name] = fn(issued, df, steps)
+        except Exception as e:
+            log.exception("%s stage failed: %s", name, e)
+            n[name] = 0
+    log.info("PSI forecasts persisted: %s", n)
+    return n["gbm"] or n["arimax"]
 
 
 FORECAST_RETENTION_DAYS = 30   # keep a month of issued forecasts for accuracy tracking

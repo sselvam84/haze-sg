@@ -10,3 +10,4 @@ scipy==1.14.1
 statsmodels==0.14.4
 joblib==1.4.2
 apscheduler==3.10.4
+scikit-learn==1.5.2   # gbm_model (primary PSI forecast)

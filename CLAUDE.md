@@ -59,7 +59,17 @@ Haze_prediction/
 
 ## Models
 
-### Primary: ARIMAX (AutoRegressive Integrated Moving Average with Exogenous Variables)
+### Primary (served): direct multi-horizon GBM — `backend/models/gbm_model.py`
+- Target: Δlog PSI over h = 1..72h (h is a feature; one pooled model), sklearn
+  HistGradientBoosting quantile models (2.5/50/97.5%) + per-horizon BAND_SCALE calibration
+- Features: PSI level/trend, smoke-transport (stage-1 fire forecast), window-mean weather, season, ENSO
+- Elevated-PSI rows up-weighted (HAZE_WEIGHT); refit hourly on all history (~30s)
+- Backtest: `python scripts/backtest_gbm.py --blocked` (blocked CV over 2017/19/21/23/24→).
+  ~5/12/16/18% lower MAE than persistence at 6/24/48/72h; still under-predicts PSI>100 spikes.
+  Re-run `--calibrate` and update BAND_SCALE after changing features.
+- API serves `model_name = gbm_direct` (PRIMARY_MODEL in backend/api/main.py)
+
+### Comparison: ARIMAX (`arimax_fire`, persisted alongside, not served)
 - Target: PSI / PM2.5 24–72h ahead
 - Exogenous features: wind speed, wind direction (sin/cos encoded), fire hotspot count,
   fire radiative power, rainfall, seasonal dummies, ENSO index

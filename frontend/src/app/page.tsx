@@ -59,7 +59,7 @@ export default async function Home() {
         </p>
         <p>
           Data: NEA / data.gov.sg (PSI), Open-Meteo (weather), NASA FIRMS (fire hotspots), NOAA (ENSO).
-          Model: fire-activity model → SARIMAX with smoke-transport, rain and wind terms, refit hourly.
+          Model: fire-activity forecast → gradient-boosted direct 1–72h model of PSI change (smoke transport, wind, rain, recent trend), refit hourly. Backtested ~12–18% more accurate than “no change” at 1–3 days.
           {forecast?.issued_at && <> Forecast issued {fmtDateTimeSGT(forecast.issued_at)} SGT.</>}
         </p>
       </footer>

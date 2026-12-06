@@ -2,7 +2,7 @@ name: Hourly forecast
 
 on:
   schedule:
-    - cron: "5 * * * *"   # :05 UTC every hour (GitHub may start it a few minutes late)
+    - cron: "17 * * * *"   # :17 UTC hourly — off the top-of-hour peak, where GitHub drops scheduled runs
   workflow_dispatch: {}
 
 concurrency:
